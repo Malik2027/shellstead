@@ -33,4 +33,4 @@ Not yet audited by a third party. Not yet published to an app store.
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+Copyright 2026 Malik2027. Licensed under the Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
