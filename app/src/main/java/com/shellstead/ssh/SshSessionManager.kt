@@ -41,6 +41,25 @@ class SshSessionManager {
         SshConnection(connection, hostKeyVerifier, privateKeyPem = privateKeyPem, keyPassphrase = passphrase)
     )
 
+    /** Full form: any credentials, an optional jump host, and port forwards to start once connected. */
+    fun open(
+        connection: ConnectionEntity,
+        credentials: Credentials,
+        hostKeyVerifier: HostKeyVerifier,
+        jump: JumpSpec? = null,
+        forwards: List<ForwardRule> = emptyList()
+    ): SshConnection = register(
+        connection,
+        SshConnection(
+            connection, hostKeyVerifier,
+            privateKeyPem = credentials.privateKeyPem,
+            keyPassphrase = credentials.keyPassphrase,
+            password = credentials.password,
+            jump = jump,
+            forwards = forwards
+        )
+    )
+
     fun connect(
         connection: ConnectionEntity,
         hostKeyVerifier: HostKeyVerifier,

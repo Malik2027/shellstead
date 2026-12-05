@@ -9,7 +9,16 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.shellstead.ssh.SshSessionManager
 import com.shellstead.sftp.SftpClient
+import com.shellstead.sftp.ResumeDecision
+import com.shellstead.sftp.ResumePolicy
+import com.shellstead.sftp.ResumableTransfer
+import com.shellstead.sftp.EditableText
+import com.shellstead.sftp.SftpEditor
 import com.shellstead.sftp.SftpFileEntry
+import com.shellstead.sftp.TextEdit
+import com.shellstead.sftp.TransferQueue
+import com.shellstead.sftp.SftpTree
+import com.shellstead.sftp.TreeSummary
 import com.shellstead.sftp.TransferCancelledException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
@@ -79,7 +88,217 @@ class SftpViewModel(application: Application) : AndroidViewModel(application) {
      * Requests cancellation of the in-flight transfer, if any.
      */
     fun cancelTransfer() {
+        batchCancelRequested = true
         sftpClient?.cancelTransfer()
+    }
+
+    @Volatile
+    private var batchCancelRequested = false
+
+    // ------------------------------------------------------------------ several files at once
+    /** Uploads [uris] one after another into the current folder. A failure is reported at the end; the rest still go. */
+    fun uploadMany(uris: List<Uri>) {
+        if (uris.isEmpty() || isTransferring.value) return
+        if (uris.size == 1) { uploadFromUri(uris.single()); return }
+        val client = sftpClient ?: run { _error.value = "Not connected"; return }
+        _resumable.value = null
+        val resolver = getApplication<Application>().contentResolver
+        val targetDir = _currentPath.value
+        batchCancelRequested = false
+
+        viewModelScope.launch {
+            val total = uris.size
+            val named = withContext(Dispatchers.IO) { uris.map { it to (resolveDisplayName(resolver, it) ?: "file") } }
+            _transferProgress.value = TransferProgress("Preparing\u2026", 0, 0, true)
+            val outcome = withContext(Dispatchers.IO) {
+                val byName = named.map { TransferQueue.Item(it.second) }
+                val uriOf = named.mapIndexed { i, pair -> byName[i] to pair.first }.toMap()
+                var index = 0
+                TransferQueue.run(byName, { batchCancelRequested }, { i, item ->
+                    index = i
+                    _transferProgress.value = TransferProgress("${item.name} (${i + 1} of $total)", 0, 0, true)
+                }) { item ->
+                    val uri = uriOf.getValue(item)
+                    val size = resolveSize(resolver, uri)
+                    val input = runCatching { resolver.openInputStream(uri) }.getOrNull()
+                        ?: return@run Result.failure(Exception("cannot read the file"))
+                    client.uploadFile(input, SftpTree.joinRemote(targetDir, item.name), size) { done, t ->
+                        _transferProgress.value = TransferProgress("${item.name} (${index + 1} of $total)", done, t, true)
+                    }
+                }
+            }
+            _transferProgress.value = null
+            outcome.problem()?.let { _error.value = it }
+            loadDirectory()
+        }
+    }
+
+    // ------------------------------------------------------------------ text editor
+    data class EditorSession(
+        val name: String,
+        val remotePath: String,
+        val document: EditableText? = null,
+        val loading: Boolean = true,
+        val saving: Boolean = false,
+        val error: String? = null
+    )
+
+    private val _editor = MutableStateFlow<EditorSession?>(null)
+    val editor: StateFlow<EditorSession?> = _editor.asStateFlow()
+
+    /** Opens a remote text file for editing; the screen shows the reason if it cannot be edited. */
+    fun openEditor(entry: SftpFileEntry) {
+        if (entry.isDirectory || isTransferring.value) return
+        val client = sftpClient ?: run { _error.value = "Not connected"; return }
+        val path = SftpTree.joinRemote(_currentPath.value, entry.filename)
+        _editor.value = EditorSession(entry.filename, path)
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { SftpEditor(client).load(path) }
+            val current = _editor.value ?: return@launch
+            if (current.remotePath != path) return@launch
+            _editor.value = loaded.fold(
+                onSuccess = { current.copy(document = it, loading = false) },
+                onFailure = { current.copy(loading = false, error = it.message ?: "Could not open the file") }
+            )
+        }
+    }
+
+    fun saveEditor(text: String) {
+        val session = _editor.value ?: return
+        val document = session.document ?: return
+        val client = sftpClient ?: run { _editor.value = session.copy(error = "Not connected"); return }
+        if (session.saving) return
+        _editor.value = session.copy(saving = true, error = null)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { SftpEditor(client).save(session.remotePath, document, text) }
+            result.fold(
+                onSuccess = {
+                    _editor.value = null
+                    loadDirectory()
+                },
+                // The dialog stays open with the user's text intact, so nothing typed is lost.
+                onFailure = { _editor.value = _editor.value?.copy(saving = false, error = it.message ?: "Could not save") }
+            )
+        }
+    }
+
+    fun closeEditor() {
+        _editor.value = null
+    }
+
+    private val _resumable = MutableStateFlow<ResumableTransfer?>(null)
+    /** A single-file transfer that stopped part-way; the UI offers to continue it. */
+    val resumable: StateFlow<ResumableTransfer?> = _resumable.asStateFlow()
+
+    fun dismissResumable() {
+        _resumable.value = null
+    }
+
+    private fun resolveModified(resolver: android.content.ContentResolver, uri: Uri): Long? {
+        runCatching {
+            resolver.query(uri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) return c.getLong(0).takeIf { it > 0 }
+            }
+        }
+        return null
+    }
+
+    /** Continues the interrupted transfer where it stopped, or starts it again if that would not be safe. */
+    fun resumeTransfer() {
+        val record = _resumable.value ?: return
+        if (isTransferring.value) return
+        val client = sftpClient ?: run { _error.value = "Not connected. Reopen the connection to continue."; return }
+        _resumable.value = null
+        val resolver = getApplication<Application>().contentResolver
+        val uri = Uri.parse(record.localUri)
+
+        _transferProgress.value = TransferProgress(record.name, 0, record.sourceSize, record.isUpload)
+        viewModelScope.launch {
+            val failure = withContext(Dispatchers.IO) {
+                try {
+                    if (record.isUpload) continueUpload(client, resolver, uri, record) else continueDownload(client, resolver, uri, record)
+                } catch (e: Exception) {
+                    e
+                }
+            }
+            _transferProgress.value = null
+            when {
+                failure == null -> if (record.isUpload) loadDirectory()
+                failure is TransferCancelledException -> _resumable.value = record
+                else -> {
+                    _error.value = "${if (record.isUpload) "Upload" else "Download"} failed: ${failure.message}"
+                    _resumable.value = record
+                }
+            }
+        }
+    }
+
+    private suspend fun continueDownload(client: SftpClient, resolver: android.content.ContentResolver, uri: Uri, record: ResumableTransfer): Exception? {
+        val now = client.getFileInfo(record.remotePath).getOrElse { return it as? Exception ?: Exception(it.message) }
+        val decision = ResumePolicy.forDownload(record, resolveSize(resolver, uri), now.size, now.lastModified.takeIf { it > 0 })
+        val offset = (decision as? ResumeDecision.Resume)?.offset ?: 0L
+        if (decision is ResumeDecision.Restart) _error.value = "Starting again from the beginning: ${decision.reason}."
+        val output = runCatching { resolver.openOutputStream(uri, if (offset > 0) "wa" else "wt") }.getOrNull()
+            ?: return Exception(if (offset > 0) "This location does not allow continuing a saved file. Download it again." else "Cannot open destination for writing")
+        return client.downloadFile(record.remotePath, output, resumeAt = offset) { done, total ->
+            _transferProgress.value = TransferProgress(record.name, done, total, false)
+        }.exceptionOrNull() as? Exception
+    }
+
+    private suspend fun continueUpload(client: SftpClient, resolver: android.content.ContentResolver, uri: Uri, record: ResumableTransfer): Exception? {
+        val localSize = resolveSize(resolver, uri)
+        val remoteBytes = client.getFileInfo(record.remotePath).map { it.size }.getOrDefault(0L)
+        val decision = ResumePolicy.forUpload(record, remoteBytes, localSize, resolveModified(resolver, uri))
+        val resume = decision is ResumeDecision.Resume
+        if (decision is ResumeDecision.Restart) _error.value = "Starting again from the beginning: ${decision.reason}."
+        val input = runCatching { resolver.openInputStream(uri) }.getOrNull() ?: return Exception("Cannot read the selected file")
+        return client.uploadFile(input, record.remotePath, localSize, resume = resume) { done, total ->
+            _transferProgress.value = TransferProgress(record.name, done, total, true)
+        }.exceptionOrNull() as? Exception
+    }
+
+    private val _pendingFolder = MutableStateFlow<SftpFileEntry?>(null)
+    val pendingFolder: StateFlow<SftpFileEntry?> = _pendingFolder.asStateFlow()
+
+    /** Arms a folder download so the UI can show the system folder picker. */
+    fun requestFolderDownload(entry: SftpFileEntry) {
+        if (isTransferring.value || !entry.isDirectory) return
+        _pendingFolder.value = entry
+    }
+
+    fun cancelFolderRequest() {
+        _pendingFolder.value = null
+    }
+
+    /** Downloads the pending folder, with everything inside it, into a new subfolder of [treeUri]. */
+    fun downloadFolderTo(treeUri: Uri) {
+        val entry = _pendingFolder.value ?: return
+        _pendingFolder.value = null
+        val client = sftpClient ?: run { _error.value = "Not connected"; return }
+        val remoteRoot = SftpTree.joinRemote(_currentPath.value, entry.filename)
+        val resolver = getApplication<Application>().contentResolver
+
+        batchCancelRequested = false
+        _transferProgress.value = TransferProgress("Reading ${entry.filename}\u2026", 0, 0, false)
+        viewModelScope.launch {
+            val message = withContext(Dispatchers.IO) {
+                try {
+                    val plan = SftpTree.plan(remoteRoot, { client.listFiles(it) }).getOrElse {
+                        return@withContext "Could not read the folder: ${it.message}"
+                    }
+                    val sink = SafTreeSink(resolver, treeUri, entry.filename)
+                    if (!sink.prepare()) return@withContext "Could not create a folder in the chosen location."
+                    val result = SftpTree.download(client, remoteRoot, plan, sink, { batchCancelRequested }) { done, total, current ->
+                        _transferProgress.value = TransferProgress(current, done, total, false)
+                    }
+                    TreeSummary.describe(entry.filename, plan, result)
+                } catch (e: Exception) {
+                    "Folder download failed: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+            _transferProgress.value = null
+            message?.let { _error.value = it }
+        }
     }
 
     /**
@@ -258,6 +477,7 @@ class SftpViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun requestDownload(entry: SftpFileEntry) {
         if (isTransferring.value) return
+        _resumable.value = null
         _pendingDownload.value = DownloadRequest(
             entry = entry,
             suggestedName = entry.filename
@@ -304,6 +524,7 @@ class SftpViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     } ?: Result.failure(Exception("Not connected"))
                 }
+                val interrupted = ResumableTransfer(false, entry.filename, remotePath, uri.toString(), entry.size, entry.lastModified.takeIf { it > 0 })
                 result.fold(
                     onSuccess = { _transferProgress.value = null },
                     onFailure = { e ->
@@ -313,6 +534,7 @@ class SftpViewModel(application: Application) : AndroidViewModel(application) {
                             _error.value = "Download failed: ${e.message}"
                             _transferProgress.value = null
                         }
+                        _resumable.value = interrupted
                     }
                 )
             } catch (e: Exception) {
@@ -328,6 +550,7 @@ class SftpViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun uploadFromUri(localUri: Uri) {
         if (isTransferring.value) return
+        _resumable.value = null
 
         viewModelScope.launch {
             try {
@@ -371,6 +594,7 @@ class SftpViewModel(application: Application) : AndroidViewModel(application) {
                     } ?: Result.failure(Exception("Not connected"))
                 }
 
+                val interrupted = ResumableTransfer(true, displayName, remotePath, localUri.toString(), size, withContext(Dispatchers.IO) { resolveModified(resolver, localUri) })
                 result.fold(
                     onSuccess = {
                         _transferProgress.value = null
@@ -383,6 +607,7 @@ class SftpViewModel(application: Application) : AndroidViewModel(application) {
                             _error.value = "Upload failed: ${e.message}"
                             _transferProgress.value = null
                         }
+                        _resumable.value = interrupted
                     }
                 )
             } catch (e: Exception) {

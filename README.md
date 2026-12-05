@@ -3,12 +3,34 @@
 A secure SSH terminal and SFTP client for Android, built with Kotlin and Jetpack Compose.
 
 ## Features
-- Interactive terminal (xterm-256color) over SSH
-- SFTP browser with upload, download and cancellable transfers
-- Password and public-key authentication; generate RSA, ECDSA or Ed25519 keys on device
-- Trust-on-first-use host key verification; changed host keys are refused
+
+**Terminal**
+- Interactive terminal (xterm-256color) over SSH, with an extra-keys row (Esc, Tab, Ctrl, arrows, symbols)
+- Scrollback you can scroll through and search; copy and paste; pinch to zoom
+- Six colour themes, including a high-contrast one
+- Snippets: saved commands with `{{variable}}` placeholders, inserted or run with one tap
+
+**Connections**
+- Multiple sessions with tabs; sessions keep running when you leave the screen
+- Auto-reconnect with backoff after a network drop, and a quick retry when the network returns
+- Jump hosts (one hop, like `ssh -J`) with separate credentials
+- Port forwarding: local (`-L`), remote (`-R`) and SOCKS5 (`-D`); local listeners are loopback-only
+- Groups and tags, with search across name, host, user, group and tags
+
+**Files**
+- SFTP browser with cancellable transfers
+- Upload several files at once; one failure does not stop the rest
+- Resume an interrupted upload or download (only when the file has not changed meanwhile)
+- Whole-folder download (links are never followed)
+- Edit small text files in place (up to 256 KB, UTF-8 only; refuses to overwrite a file that changed on the server)
+
+**Security**
+- Password and public-key authentication; generate RSA, ECDSA or Ed25519 keys, or import existing ones
+- Trust-on-first-use host key verification; changed host keys are refused; a screen to review and forget trusted hosts
 - Private keys encrypted at rest with AES-GCM using the Android Keystore
 - Modern-only algorithm policy (no SHA-1, CBC or 3DES)
+- Optional app lock using the device screen lock, and screenshot blocking
+- Encrypted backup and restore (AES-256-GCM, passphrase-derived key) of connections, keys, forwards, snippets and trusted hosts
 - Foreground service keeps sessions alive in the background
 
 ## Download
@@ -35,9 +57,9 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 ```
 
 ## Security notes
-- Passwords are never stored; you are prompted per connection.
+- Passwords are never stored; you are prompted per connection (and for the jump host, if you use one).
 - Host keys are stored in the local database after you approve their SHA-256 fingerprint.
-- Auto Backup is disabled so keys and the host list are not copied off the device.
+- Auto Backup is disabled so keys and the host list are not copied off the device. Use Settings \u2192 Backup to make an encrypted backup yourself; keep its passphrase safe, because it cannot be recovered.
 
 ## Status
 Not yet audited by a third party. Not yet published to an app store.

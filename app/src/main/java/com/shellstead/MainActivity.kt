@@ -1,6 +1,10 @@
 package com.shellstead
 
+import android.app.KeyguardManager
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.WindowManager
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,20 +19,72 @@ import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.shellstead.security.AppLockPolicy
+import com.shellstead.security.SecurityPrefs
+import com.shellstead.ui.lock.LockScreen
 import com.shellstead.ui.navigation.AppNavHost
 import com.shellstead.ui.navigation.Routes
 import com.shellstead.ui.theme.ShellsteadTheme
 
 class MainActivity : ComponentActivity() {
+
+    private lateinit var securityPrefs: SecurityPrefs
+    private var unlocked by mutableStateOf(false)
+    private var backgroundedAt: Long? = null
+
+    private val authLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == RESULT_OK) unlocked = true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        securityPrefs = SecurityPrefs(this)
+        unlocked = !isLockRequired()
 
         setContent {
             ShellsteadTheme {
-                ShellsteadMainScreen()
+                if (unlocked) ShellsteadMainScreen() else LockScreen(onUnlock = ::requestUnlock)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        applyScreenshotPolicy()
+        val needsUnlock = AppLockPolicy.needsUnlock(
+            lockEnabled = securityPrefs.lockEnabled,
+            deviceSecure = isDeviceSecure(),
+            backgroundedAtMillis = backgroundedAt.takeIf { unlocked },
+            nowMillis = SystemClock.elapsedRealtime()
+        )
+        if (needsUnlock) {
+            unlocked = false
+            requestUnlock()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        backgroundedAt = SystemClock.elapsedRealtime()
+    }
+
+    private fun isDeviceSecure() = getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+
+    private fun isLockRequired() = securityPrefs.lockEnabled && isDeviceSecure()
+
+    private fun applyScreenshotPolicy() {
+        if (securityPrefs.blockScreenshots) {
+            window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    private fun requestUnlock() {
+        val intent = getSystemService(KeyguardManager::class.java)
+            ?.createConfirmDeviceCredentialIntent("Unlock Shellstead", "Confirm your screen lock to continue")
+        if (intent == null) unlocked = true else authLauncher.launch(intent)
     }
 }
 

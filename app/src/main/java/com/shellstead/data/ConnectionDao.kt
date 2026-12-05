@@ -30,6 +30,17 @@ interface ConnectionDao {
     @Query("UPDATE connections SET last_used_at = :timestamp WHERE id = :id")
     suspend fun updateLastUsed(id: Long, timestamp: Long = System.currentTimeMillis())
 
+    @Query("SELECT * FROM connections")
+    suspend fun getAllOnce(): List<ConnectionEntity>
+
+    /** Connections that tunnel through [jumpHostId]. */
+    @Query("SELECT COUNT(*) FROM connections WHERE jumpHostId = :jumpHostId")
+    suspend fun countUsingAsJump(jumpHostId: Long): Int
+
+    /** Used when a jump host is deleted, so nothing points at a missing connection. */
+    @Query("UPDATE connections SET jumpHostId = NULL WHERE jumpHostId = :jumpHostId")
+    suspend fun clearJumpHost(jumpHostId: Long)
+
     @Query("SELECT COUNT(*) FROM connections")
     suspend fun getConnectionCount(): Int
 }

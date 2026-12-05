@@ -36,14 +36,14 @@ fun SftpScreen(
     val error by viewModel.error.collectAsState()
     val transferProgress by viewModel.transferProgress.collectAsState()
     val pendingDownload by viewModel.pendingDownload.collectAsState()
+    val resumable by viewModel.resumable.collectAsState()
+    val editor by viewModel.editor.collectAsState()
 
     // System "Open file" picker for uploads
     val uploadPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.uploadFromUri(uri)
-        }
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.uploadMany(uris)
     }
 
     // System "Save file" picker for downloads (SAF). Armed whenever pendingDownload is set.
@@ -55,6 +55,15 @@ fun SftpScreen(
         } else {
             viewModel.cancelDownloadRequest()
         }
+    }
+
+    // System folder picker for downloading a whole folder
+    val pendingFolder by viewModel.pendingFolder.collectAsState()
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) viewModel.downloadFolderTo(uri) else viewModel.cancelFolderRequest()
+    }
+    LaunchedEffect(pendingFolder) {
+        if (pendingFolder != null) folderPicker.launch(null)
     }
 
     LaunchedEffect(pendingDownload) {
@@ -185,6 +194,28 @@ fun SftpScreen(
                             modifier = Modifier.fillMaxWidth(),
                             color = PrimaryDark
                         )
+                    }
+                }
+            }
+
+            // Interrupted single-file transfer: offer to continue it
+            resumable?.let { record ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Row(modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            com.shellstead.sftp.ResumePolicy.describe(record),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { viewModel.resumeTransfer() }, enabled = transferProgress == null) { Text("Resume") }
+                        IconButton(onClick = { viewModel.dismissResumable() }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -328,10 +359,10 @@ fun SftpScreen(
                                 }
                             },
                             onDownload = {
-                                if (!entry.isDirectory) {
-                                    viewModel.requestDownload(entry)
-                                }
+                                if (entry.isDirectory) viewModel.requestFolderDownload(entry)
+                                else viewModel.requestDownload(entry)
                             },
+                            onEdit = { viewModel.openEditor(entry) },
                             onDelete = {
                                 viewModel.deleteEntry(entry)
                             }
@@ -341,6 +372,8 @@ fun SftpScreen(
             }
         }
     }
+
+    editor?.let { session -> TextEditorDialog(session, onSave = viewModel::saveEditor, onClose = viewModel::closeEditor) }
 
     // New folder dialog
     var showNewFolderDialog by remember { mutableStateOf(false) }
@@ -384,6 +417,7 @@ private fun FileEntryRow(
     entry: SftpFileEntry,
     onClick: () -> Unit,
     onDownload: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     Row(
@@ -448,19 +482,85 @@ private fun FileEntryRow(
             modifier = Modifier.padding(end = 8.dp)
         )
 
-        // Download button (files only)
-        if (!entry.isDirectory && !entry.isSymlink && !entry.isParent && !entry.isCurrent) {
+        // Edit button (small regular files only)
+        if (!entry.isDirectory && !entry.isSymlink && !entry.isParent && !entry.isCurrent && entry.size <= com.shellstead.sftp.TextEdit.MAX_BYTES) {
+            IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Filled.Edit, contentDescription = "Edit", modifier = Modifier.size(18.dp), tint = OnDarkMuted)
+            }
+        }
+
+        // Download button (files and folders; links and the "." / ".." rows have none)
+        if (!entry.isSymlink && !entry.isParent && !entry.isCurrent) {
             IconButton(
                 onClick = onDownload,
                 modifier = Modifier.size(32.dp)
             ) {
                 Icon(
                     Icons.Filled.Download,
-                    contentDescription = "Download",
+                    contentDescription = if (entry.isDirectory) "Download folder" else "Download",
                     modifier = Modifier.size(18.dp),
                     tint = OnDarkMuted
                 )
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TextEditorDialog(
+    session: SftpViewModel.EditorSession,
+    onSave: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    val original = session.document?.text
+    var text by remember(original) { mutableStateOf(original ?: "") }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    val dirty = original != null && text != original
+    val requestClose = { if (dirty) confirmDiscard = true else onClose() }
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = requestClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+    ) {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                TopAppBar(
+                    title = { Text(session.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                    navigationIcon = { IconButton(onClick = requestClose) { Icon(Icons.Filled.Close, contentDescription = "Close") } },
+                    actions = {
+                        TextButton(onClick = { onSave(text) }, enabled = dirty && !session.saving) {
+                            Text(if (session.saving) "Saving\u2026" else "Save")
+                        }
+                    }
+                )
+                session.error?.let {
+                    Text(it, color = ErrorRed, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                }
+                when {
+                    session.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    session.document == null -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text("This file cannot be edited.", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    else -> OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        modifier = Modifier.fillMaxSize().padding(8.dp),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                        enabled = !session.saving
+                    )
+                }
+            }
+        }
+    }
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard changes?") },
+            text = { Text("Your edits to ${session.name} have not been saved.") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onClose() }) { Text("Discard") } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } }
+        )
     }
 }

@@ -24,6 +24,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.shellstead.data.AuthType
+import com.shellstead.ssh.ForwardRule
+import com.shellstead.ssh.ForwardRules
+import com.shellstead.ssh.ForwardType
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -35,6 +38,9 @@ fun ConnectionEditScreen(
     val editState by viewModel.editState.collectAsState()
     val allKeys by viewModel.allKeys.collectAsState()
     val dialogState by viewModel.dialogState.collectAsState()
+    val jumpCandidates by viewModel.jumpCandidates.collectAsState()
+    val groupNames by viewModel.groupNames.collectAsState()
+    var showAddForward by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
     // Load connection if editing
@@ -388,6 +394,39 @@ fun ConnectionEditScreen(
                 )
             }
 
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OrganizeSection(
+                group = editState.group,
+                tags = editState.tags,
+                groupSuggestions = groupNames,
+                onGroup = { viewModel.updateEditField(ConnectionEditField.GROUP, it) },
+                onTags = { viewModel.updateEditField(ConnectionEditField.TAGS, it) }
+            )
+
+            JumpHostPicker(
+                candidates = jumpCandidates,
+                selectedId = editState.jumpHostId,
+                onSelect = { viewModel.updateEditField(ConnectionEditField.JUMP_HOST, it) }
+            )
+
+            PortForwardsSection(
+                forwards = editState.forwards,
+                onAdd = { showAddForward = true },
+                onRemove = viewModel::removeForward
+            )
+
+            if (showAddForward) {
+                AddForwardDialog(
+                    onDismiss = { showAddForward = false },
+                    onAdd = { rule ->
+                        val problem = viewModel.addForward(rule)
+                        if (problem == null) showAddForward = false
+                        problem
+                    }
+                )
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
 
             // Delete button (only for existing connections)
@@ -407,5 +446,240 @@ fun ConnectionEditScreen(
 
             Spacer(modifier = Modifier.height(32.dp))
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun JumpHostPicker(
+    candidates: List<com.shellstead.data.ConnectionEntity>,
+    selectedId: Long?,
+    onSelect: (Long?) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selected = candidates.firstOrNull { it.id == selectedId }
+    val label = when {
+        selectedId == null -> "None (connect directly)"
+        selected != null -> "${selected.name}  \u2022  ${selected.username}@${selected.host}"
+        else -> "Unavailable jump host"
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Jump host", style = MaterialTheme.typography.titleSmall)
+        ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+            OutlinedTextField(
+                value = label,
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Connect through") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+                modifier = Modifier
+                    .menuAnchor()
+                    .fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                DropdownMenuItem(
+                    text = { Text("None (connect directly)") },
+                    onClick = { onSelect(null); expanded = false }
+                )
+                candidates.forEach { c ->
+                    DropdownMenuItem(
+                        text = { Text("${c.name}  \u2022  ${c.username}@${c.host}") },
+                        onClick = { onSelect(c.id); expanded = false }
+                    )
+                }
+            }
+        }
+        Text(
+            "Reach servers that are only accessible from a bastion. You'll be asked for the jump host's password or key passphrase when you connect.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun PortForwardsSection(
+    forwards: List<ForwardRule>,
+    onAdd: () -> Unit,
+    onRemove: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Port forwarding", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = onAdd) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Add forward")
+            }
+        }
+        if (forwards.isEmpty()) {
+            Text(
+                "No forwards. Add one to reach a remote service from this phone, expose a local one, or run a SOCKS proxy.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        forwards.forEachIndexed { index, rule ->
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        ForwardRules.describe(rule),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { onRemove(index) }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Remove forward ${index + 1}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddForwardDialog(
+    onDismiss: () -> Unit,
+    onAdd: (ForwardRule) -> String?
+) {
+    var type by remember { mutableStateOf(ForwardType.LOCAL) }
+    var bindHost by remember { mutableStateOf("127.0.0.1") }
+    var bindPort by remember { mutableStateOf("") }
+    var destHost by remember { mutableStateOf("") }
+    var destPort by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun select(newType: ForwardType) {
+        // Keep the listen address sensible for the chosen direction.
+        if (type != newType) {
+            bindHost = if (newType == ForwardType.REMOTE) "localhost" else "127.0.0.1"
+            type = newType
+            error = null
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add port forward") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = type == ForwardType.LOCAL, onClick = { select(ForwardType.LOCAL) }, label = { Text("Local") })
+                    FilterChip(selected = type == ForwardType.REMOTE, onClick = { select(ForwardType.REMOTE) }, label = { Text("Remote") })
+                    FilterChip(selected = type == ForwardType.DYNAMIC, onClick = { select(ForwardType.DYNAMIC) }, label = { Text("SOCKS5") })
+                }
+                Text(
+                    when (type) {
+                        ForwardType.LOCAL -> "Open a port on this phone that reaches a host through the server (for example a database)."
+                        ForwardType.REMOTE -> "Open a port on the server that reaches a host from this phone."
+                        ForwardType.DYNAMIC -> "Run a SOCKS5 proxy on this phone. Apps that support SOCKS exit from the server."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = bindHost,
+                    onValueChange = { bindHost = it.trim() },
+                    label = { Text(if (type == ForwardType.REMOTE) "Listen address on server" else "Listen address (this phone)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = bindPort,
+                    onValueChange = { bindPort = it.filter(Char::isDigit).take(5) },
+                    label = { Text(if (type == ForwardType.REMOTE) "Server port" else "Local port (1024+)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (type != ForwardType.DYNAMIC) {
+                    OutlinedTextField(
+                        value = destHost,
+                        onValueChange = { destHost = it.trim() },
+                        label = { Text(if (type == ForwardType.REMOTE) "Destination (reachable from this phone)" else "Destination (as seen from the server)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = destPort,
+                        onValueChange = { destPort = it.filter(Char::isDigit).take(5) },
+                        label = { Text("Destination port") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                error = onAdd(
+                    ForwardRule(
+                        type = type,
+                        bindHost = bindHost,
+                        bindPort = bindPort.toIntOrNull() ?: 0,
+                        destHost = if (type == ForwardType.DYNAMIC) "" else destHost,
+                        destPort = if (type == ForwardType.DYNAMIC) 0 else destPort.toIntOrNull() ?: 0
+                    )
+                )
+            }) { Text("Add") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun OrganizeSection(
+    group: String,
+    tags: String,
+    groupSuggestions: List<String>,
+    onGroup: (String) -> Unit,
+    onTags: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Organize", style = MaterialTheme.typography.titleSmall)
+        OutlinedTextField(
+            value = group,
+            onValueChange = onGroup,
+            label = { Text("Group (optional)") },
+            placeholder = { Text("Work, Home lab, Clients\u2026") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        )
+        val suggestions = groupSuggestions.filter { !it.equals(group.trim(), ignoreCase = true) }
+        if (suggestions.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                suggestions.forEach { name ->
+                    AssistChip(onClick = { onGroup(name) }, label = { Text(name) })
+                }
+            }
+        }
+        OutlinedTextField(
+            value = tags,
+            onValueChange = onTags,
+            label = { Text("Tags (optional)") },
+            placeholder = { Text("prod, database") },
+            supportingText = { Text("Separate with commas. Tags are searchable.") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        )
     }
 }

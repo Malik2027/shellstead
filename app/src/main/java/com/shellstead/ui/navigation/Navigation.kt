@@ -86,6 +86,11 @@ fun AppNavHost(
                 onNavigateBack = { navController.popBackStack() },
                 onOpenSftp = {
                     navController.navigate(Routes.sftpRoute(connectionId))
+                },
+                onSwitchSession = { other ->
+                    navController.navigate(Routes.terminalRoute(other)) {
+                        popUpTo(Routes.TERMINAL) { inclusive = true }
+                    }
                 }
             )
         }

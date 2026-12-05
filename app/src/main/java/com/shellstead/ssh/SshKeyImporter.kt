@@ -36,7 +36,14 @@ object SshKeyImporter {
             val protected = kp.isEncrypted
             if (protected) {
                 require(!passphrase.isNullOrEmpty()) { "This key is passphrase-protected. Enter its passphrase." }
-                require(kp.decrypt(passphrase.toByteArray(Charsets.UTF_8))) { "Wrong passphrase." }
+                val unlocked = try {
+                    kp.decrypt(passphrase.toByteArray(Charsets.UTF_8))
+                } catch (e: OutOfMemoryError) {
+                    false // wrong passphrase makes JSch parse garbage
+                } catch (e: Exception) {
+                    false
+                }
+                require(unlocked) { "Wrong passphrase." }
             }
             val blob = kp.publicKeyBlob ?: throw IllegalArgumentException("Could not read the public key.")
             requireConsistent(kp)

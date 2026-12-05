@@ -65,6 +65,18 @@ class SshKeyImporterTest {
     }
 
     @Test
+    fun `many wrong passphrases never crash the importer`() {
+        for (algorithm in listOf(KeyPair.RSA to 2048, KeyPair.ECDSA to 256)) {
+            val pem = protectedPem(algorithm.first, algorithm.second, "right-one")
+            repeat(25) { i ->
+                val result = SshKeyImporter.import(pem, "wrong-$i")
+                assertTrue(result.isFailure, "wrong passphrase #$i must be rejected")
+            }
+            assertTrue(SshKeyImporter.import(pem, "right-one").isSuccess)
+        }
+    }
+
+    @Test
     fun `public key file is rejected with a helpful message`() {
         val pub = SshKeyGenerator.generate(KeyType.ED25519).publicKeyLine
         assertTrue(message(SshKeyImporter.import(pub, null)).contains("not a private key", ignoreCase = true))

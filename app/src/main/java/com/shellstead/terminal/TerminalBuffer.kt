@@ -471,6 +471,19 @@ class TerminalBuffer(
     }
 
     /**
+     * Scrollback history followed by the live screen, oldest first. History rows never change after
+     * they scroll off, so they are shared rather than copied; live rows are copied because the
+     * buffer keeps mutating them while the UI renders.
+     */
+    fun getFullContent(): ScreenSnapshot {
+        val history = scrollbackBuffer.toList()
+        val rows = ArrayList<List<TerminalCell>>(history.size + mainScreen.size)
+        rows.addAll(history)
+        mainScreen.mapTo(rows) { it.toList() }
+        return ScreenSnapshot(rows, history.size)
+    }
+
+    /**
      * Resets the terminal state.
      */
     fun reset() {
@@ -495,5 +508,15 @@ class TerminalBuffer(
         scrollRegionBottom = height - 1
         scrollOffset = 0
         initTabStops()
+    }
+}
+
+/** Rows to render (history first) plus how many of them are history, so the cursor row can be located. */
+class ScreenSnapshot(
+    private val rows: List<List<TerminalCell>>,
+    val historySize: Int
+) : List<List<TerminalCell>> by rows {
+    companion object {
+        val EMPTY = ScreenSnapshot(emptyList(), 0)
     }
 }

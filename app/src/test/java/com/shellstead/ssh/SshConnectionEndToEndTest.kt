@@ -176,6 +176,20 @@ class SshConnectionEndToEndTest {
     }
 
     @Test
+    fun slowUserApprovingHostKey_doesNotTriggerConnectionTimeout() = runBlocking<Unit> {
+        val sshd = startServer()
+        val slowHandler = HostKeyPromptHandler { Thread.sleep(13_000); true }
+        val conn = SshConnection(
+            entity(sshd.port, AuthType.PASSWORD).copy(connectionTimeout = 10_000),
+            HostKeyVerifier(InMemoryKnownHostStore(), slowHandler),
+            password = PASS
+        )
+        val result = conn.connect(scope)
+        assertTrue(result.isSuccess, "a user taking 13s to approve must not time out: ${result.exceptionOrNull()}")
+        conn.disconnect()
+    }
+
+    @Test
     fun secondConnection_withSameHostKey_doesNotPrompt() = runBlocking<Unit> {
         val sshd = startServer()
         val store = InMemoryKnownHostStore()
@@ -296,6 +310,10 @@ class SshConnectionEndToEndTest {
 
         assertTrue(conn(null).connect(scope).isFailure, "protected key without passphrase must fail")
         assertTrue(conn("wrong").connect(scope).isFailure, "wrong passphrase must fail")
+        repeat(20) { i ->
+            val result = conn("wrong-$i").connect(scope)
+            assertTrue(result.isFailure, "wrong passphrase attempt $i must fail without crashing")
+        }
         val ok = conn("s3cret")
         assertTrue(ok.connect(scope).isSuccess)
         ok.disconnect()

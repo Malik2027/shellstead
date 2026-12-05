@@ -9,6 +9,9 @@ interface KeyDao {
     @Query("SELECT * FROM ssh_keys ORDER BY name ASC")
     fun getAllKeys(): Flow<List<KeyEntity>>
 
+    @Query("SELECT * FROM ssh_keys")
+    suspend fun getAllOnce(): List<KeyEntity>
+
     @Query("SELECT * FROM ssh_keys WHERE id = :id")
     suspend fun getKeyById(id: Long): KeyEntity?
 

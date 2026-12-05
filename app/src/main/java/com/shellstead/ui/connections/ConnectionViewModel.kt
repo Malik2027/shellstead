@@ -4,7 +4,11 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.shellstead.data.*
-import com.shellstead.ssh.SshSessionManager
+import com.shellstead.ShellsteadApp
+import com.shellstead.ssh.ForwardRule
+import com.shellstead.ui.common.ConnectionGroups
+import com.shellstead.ssh.ForwardRules
+import com.shellstead.ssh.JumpHostRules
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -16,6 +20,7 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
     private val db = AppDatabase.getInstance(application)
     private val connectionDao = db.connectionDao()
     private val keyDao = db.keyDao()
+    private val portForwardDao = db.portForwardDao()
 
     val connections: StateFlow<List<ConnectionEntity>> = connectionDao
         .getAllConnections()
@@ -29,9 +34,28 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
         .getAllKeys()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val registry = (application as ShellsteadApp).registry
+
+    /** Existing group names, offered as suggestions in the editor. */
+    val groupNames: StateFlow<List<String>> = connectionDao.getAllConnections()
+        .map { ConnectionGroups.groupNames(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Connections that currently have an open (possibly reconnecting) terminal session. */
+    val openSessionIds: StateFlow<Set<Long>> = registry.sessions
+        .map { sessions -> sessions.map { it.connection.id }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
     // Connection editing state
     private val _editState = MutableStateFlow(ConnectionEditState())
     val editState: StateFlow<ConnectionEditState> = _editState.asStateFlow()
+
+    /** Connections that can be chosen as the jump host for the connection being edited. */
+    val jumpCandidates: StateFlow<List<ConnectionEntity>> = combine(
+        connectionDao.getAllConnections(),
+        _editState.map { it.id }.distinctUntilChanged()
+    ) { all, editingId -> JumpHostRules.candidates(all, editingId) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Connection dialog state
     private val _dialogState = MutableStateFlow<ConnectionDialogState?>(null)
@@ -58,6 +82,10 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                     useCompression = connection.useCompression,
                     connectionTimeout = connection.connectionTimeout,
                     keepAliveInterval = connection.keepAliveInterval,
+                    jumpHostId = connection.jumpHostId,
+                    group = connection.groupName.orEmpty(),
+                    tags = ConnectionGroups.tagsForEditing(connection.tags),
+                    forwards = portForwardDao.forConnection(connection.id).map { it.toRule() },
                     isEditing = true
                 )
             }
@@ -74,7 +102,7 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
     /**
      * Updates a field in the edit state.
      */
-    fun updateEditField(field: ConnectionEditField, value: Any) {
+    fun updateEditField(field: ConnectionEditField, value: Any?) {
         _editState.update { state ->
             when (field) {
                 ConnectionEditField.NAME -> state.copy(name = value as String)
@@ -89,7 +117,23 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                 ConnectionEditField.COMPRESSION -> state.copy(useCompression = value as Boolean)
                 ConnectionEditField.TIMEOUT -> state.copy(connectionTimeout = value as Int)
                 ConnectionEditField.KEEPALIVE -> state.copy(keepAliveInterval = value as Int)
+                ConnectionEditField.JUMP_HOST -> state.copy(jumpHostId = value as Long?)
+                ConnectionEditField.GROUP -> state.copy(group = (value as String).take(ConnectionGroups.MAX_GROUP))
+                ConnectionEditField.TAGS -> state.copy(tags = (value as String).take(200))
             }
+        }
+    }
+
+    /** Adds a port forward to the form. Returns a problem to show the user, or null when it was added. */
+    fun addForward(rule: ForwardRule): String? {
+        val problem = ForwardRules.validateAll(_editState.value.forwards + rule)
+        if (problem == null) _editState.update { it.copy(forwards = it.forwards + rule) }
+        return problem
+    }
+
+    fun removeForward(index: Int) {
+        _editState.update { state ->
+            state.copy(forwards = state.forwards.filterIndexed { i, _ -> i != index })
         }
     }
 
@@ -122,8 +166,24 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
+        ForwardRules.validateAll(state.forwards)?.let {
+            _dialogState.value = ConnectionDialogState.ValidationError(it)
+            return
+        }
+
         viewModelScope.launch {
             val existing = if (state.isEditing) connectionDao.getConnectionById(state.id) else null
+            val jumpProblem = JumpHostRules.problem(
+                editingId = state.id,
+                isEditing = state.isEditing,
+                jumpHostId = state.jumpHostId,
+                chosen = state.jumpHostId?.let { connectionDao.getConnectionById(it) },
+                usedAsJumpByOthers = state.isEditing && connectionDao.countUsingAsJump(state.id) > 0
+            )
+            if (jumpProblem != null) {
+                _dialogState.value = ConnectionDialogState.ValidationError(jumpProblem)
+                return@launch
+            }
             val entity = ConnectionEntity(
                 id = if (state.isEditing) state.id else 0,
                 name = state.name.trim(),
@@ -136,16 +196,22 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
                 useCompression = state.useCompression,
                 connectionTimeout = state.connectionTimeout,
                 keepAliveInterval = state.keepAliveInterval,
+                jumpHostId = state.jumpHostId,
+                groupName = ConnectionGroups.normalizeGroup(state.group),
+                tags = ConnectionGroups.encodeTags(ConnectionGroups.parseTags(state.tags)),
                 createdAt = existing?.createdAt ?: System.currentTimeMillis(),
                 lastUsedAt = existing?.lastUsedAt,
                 sortOrder = existing?.sortOrder ?: 0
             )
 
-            if (state.isEditing) {
+            val savedId = if (state.isEditing) {
                 connectionDao.update(entity)
+                entity.id
             } else {
                 connectionDao.insert(entity)
             }
+            portForwardDao.replaceForConnection(savedId, state.forwards.map { PortForwardEntity.from(savedId, it) })
+            // An open session keeps the old settings; the next connection picks up the new ones.
 
             _dialogState.value = ConnectionDialogState.Saved
         }
@@ -156,7 +222,8 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
      */
     fun deleteConnection(connectionId: Long) {
         viewModelScope.launch {
-            SshSessionManager.getInstance().disconnect(connectionId)
+            registry.close(connectionId)
+            connectionDao.clearJumpHost(connectionId)
             connectionDao.deleteById(connectionId)
         }
     }
@@ -175,7 +242,7 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
  */
 enum class ConnectionEditField {
     NAME, HOST, PORT, USERNAME, AUTH_TYPE, PASSWORD, KEY_ID,
-    KEY_PASSPHRASE, AGENT_FORWARDING, COMPRESSION, TIMEOUT, KEEPALIVE
+    KEY_PASSPHRASE, AGENT_FORWARDING, COMPRESSION, TIMEOUT, KEEPALIVE, JUMP_HOST, GROUP, TAGS
 }
 
 /**
@@ -195,6 +262,10 @@ data class ConnectionEditState(
     val useCompression: Boolean = true,
     val connectionTimeout: Int = 10000,
     val keepAliveInterval: Int = 30,
+    val jumpHostId: Long? = null,
+    val group: String = "",
+    val tags: String = "",
+    val forwards: List<ForwardRule> = emptyList(),
     val isEditing: Boolean = false
 )
 

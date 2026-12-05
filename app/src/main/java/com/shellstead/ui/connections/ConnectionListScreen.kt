@@ -20,7 +20,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import com.shellstead.data.ConnectionEntity
+import com.shellstead.ui.common.ConnectionGroups
+import com.shellstead.ui.common.DisplayFormat
 import com.shellstead.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -33,7 +37,28 @@ fun ConnectionListScreen(
 ) {
     val connections by viewModel.connections.collectAsState()
     val recentConnections by viewModel.recentConnections.collectAsState()
-    val dialogState by viewModel.dialogState.collectAsState()
+    val openIds by viewModel.openSessionIds.collectAsState()
+    var query by remember { mutableStateOf("") }
+    var pendingDelete by remember { mutableStateOf<ConnectionEntity?>(null) }
+    val searching = query.isNotBlank()
+    val visible = connections.filter { ConnectionGroups.matches(query, it) }
+    var collapsed by remember { mutableStateOf(setOf<String>()) }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            icon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Delete \"${target.name}\"?") },
+            text = { Text("This removes the saved connection. Your SSH keys and trusted host keys are not affected.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deleteConnection(target.id)
+                    pendingDelete = null
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } }
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -87,8 +112,38 @@ fun ConnectionListScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                item(key = "search") {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("Search name, host, user, group or tag") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searching) {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+
+                if (searching && visible.isEmpty()) {
+                    item(key = "no_results") {
+                        Text(
+                            "No connections match \"${query.trim()}\"",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(24.dp)
+                        )
+                    }
+                }
+
                 // Recent connections section
-                if (recentConnections.isNotEmpty()) {
+                if (!searching && recentConnections.isNotEmpty()) {
                     item(key = "recent_header") {
                         Text(
                             "Recent",
@@ -103,9 +158,10 @@ fun ConnectionListScreen(
                     ) { connection ->
                         ConnectionCard(
                             connection = connection,
+                            sessionOpen = connection.id in openIds,
                             onClick = { onConnect(connection.id) },
                             onEdit = { onEditConnection(connection.id) },
-                            onDelete = { viewModel.deleteConnection(connection.id) }
+                            onDelete = { pendingDelete = connection }
                         )
                     }
 
@@ -123,26 +179,68 @@ fun ConnectionListScreen(
                     }
                 }
 
-                items(
-                    items = connections,
-                    key = { it.id }
-                ) { connection ->
-                    ConnectionCard(
-                        connection = connection,
-                        onClick = { onConnect(connection.id) },
-                        onEdit = { onEditConnection(connection.id) },
-                        onDelete = { viewModel.deleteConnection(connection.id) }
-                    )
+                val sections = ConnectionGroups.sections(visible)
+                val grouped = sections.any { it.title != null }
+                sections.forEach { section ->
+                    val key = section.title ?: ""
+                    val isCollapsed = grouped && !searching && key in collapsed
+                    if (grouped) {
+                        item(key = "group_$key") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { collapsed = if (key in collapsed) collapsed - key else collapsed + key }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    if (isCollapsed) Icons.Filled.ChevronRight else Icons.Filled.ExpandMore,
+                                    contentDescription = if (isCollapsed) "Expand" else "Collapse",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    section.title ?: "Ungrouped",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    "${section.items.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    if (!isCollapsed) {
+                        items(items = section.items, key = { it.id }) { connection ->
+                            ConnectionCard(
+                                connection = connection,
+                                sessionOpen = connection.id in openIds,
+                                onClick = { onConnect(connection.id) },
+                                onEdit = { onEditConnection(connection.id) },
+                                onDelete = { pendingDelete = connection }
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+private val avatarPalette = listOf(
+    Color(0xFF58A6FF), Color(0xFF3FB950), Color(0xFFD29922),
+    Color(0xFFBC8CFF), Color(0xFFFF7B72), Color(0xFF39C5CF)
+)
+
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun ConnectionCard(
     connection: ConnectionEntity,
+    sessionOpen: Boolean,
     onClick: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -164,19 +262,18 @@ private fun ConnectionCard(
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Status indicator
+            val accent = avatarPalette[DisplayFormat.colorIndex(connection.name, avatarPalette.size)]
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accent.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Dns,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
+                Text(
+                    text = DisplayFormat.initial(connection.name),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = accent
                 )
             }
 
@@ -209,7 +306,16 @@ private fun ConnectionCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(modifier = Modifier.height(2.dp))
+                if (connection.tags.isNotBlank()) {
+                    Text(
+                        text = ConnectionGroups.displayTags(connection.tags),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = if (connection.authType == com.shellstead.data.AuthType.KEY)
@@ -220,9 +326,11 @@ private fun ConnectionCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (connection.authType == com.shellstead.data.AuthType.KEY) "Key" else "Password",
+                        text = (if (connection.authType == com.shellstead.data.AuthType.KEY) "Key" else "Password") +
+                            "  \u2022  " + if (sessionOpen) "Session open" else
+                            DisplayFormat.lastUsed(System.currentTimeMillis(), connection.lastUsedAt),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (sessionOpen) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

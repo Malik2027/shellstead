@@ -21,6 +21,10 @@ data class ConnectionEntity(
     val useCompression: Boolean = true,
     val connectionTimeout: Int = 10000,     // Connection timeout in ms
     val keepAliveInterval: Int = 30,        // Keepalive interval in seconds
+    val jumpHostId: Long? = null,           // Saved connection to tunnel through (ssh -J), one hop
+    val groupName: String? = null,          // Folder shown as a section in the list
+    @ColumnInfo(defaultValue = "''")
+    val tags: String = "",                  // Comma-separated lowercase tags
     val createdAt: Long = System.currentTimeMillis(),
     @ColumnInfo(name = "last_used_at")
     val lastUsedAt: Long? = null,

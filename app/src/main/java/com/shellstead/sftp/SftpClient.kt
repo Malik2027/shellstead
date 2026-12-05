@@ -174,7 +174,7 @@ class SftpClient(private val session: Session) {
      */
     suspend fun downloadFile(remotePath: String, localPath: String, progressCallback: ((Long, Long) -> Unit)? = null): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val result = downloadFile(remotePath, File(localPath).outputStream(), progressCallback)
+            val result = downloadFile(remotePath, File(localPath).outputStream(), progressCallback = progressCallback)
             if (result.isFailure) {
                 runCatching { File(localPath).delete() }
             }
@@ -183,36 +183,48 @@ class SftpClient(private val session: Session) {
 
     /**
      * Downloads a remote file into the given stream (the stream is always closed afterwards).
+     * With [resumeAt] > 0 only the bytes from that offset on are fetched; the caller must have kept the
+     * first [resumeAt] bytes already (and must append to them).
      *
      * Progress callback receives (bytesTransferred, totalBytes) as CUMULATIVE values.
      * Note: JSch's [SftpProgressMonitor.count] delivers per-chunk deltas, so they are
      * accumulated here — do not pass the raw count() value through.
      */
-    suspend fun downloadFile(remotePath: String, outputStream: OutputStream, progressCallback: ((Long, Long) -> Unit)? = null): Result<Unit> =
+    suspend fun downloadFile(
+        remotePath: String,
+        outputStream: OutputStream,
+        resumeAt: Long = 0,
+        progressCallback: ((Long, Long) -> Unit)? = null
+    ): Result<Unit> =
         withContext(Dispatchers.IO) {
             transferCancelled = false
             try {
                 val attrs = channel?.stat(remotePath)
                     ?: throw FileNotFoundException("File not found: $remotePath")
                 val totalSize = attrs.size
+                require(resumeAt in 0..totalSize) { "Cannot resume at $resumeAt of a $totalSize byte file" }
+                // On a resume JSch reports the skipped bytes as its first progress tick, so counting
+                // starts at zero here and the skipped part is included exactly once.
                 var bytesReceived = 0L
 
                 outputStream.use { output ->
-                    channel!!.get(remotePath, output, object : SftpProgressMonitor {
+                    val monitor = object : SftpProgressMonitor {
                         override fun init(op: Int, src: String, dest: String, max: Long) {
                             Log.d(TAG, "Download started: $src -> $dest ($max bytes)")
                         }
 
                         override fun count(bytes: Long): Boolean {
                             bytesReceived += bytes
-                            progressCallback?.invoke(bytesReceived, totalSize)
+                            progressCallback?.invoke(minOf(bytesReceived, totalSize), totalSize)
                             return !transferCancelled
                         }
 
                         override fun end() {
                             Log.d(TAG, "Download completed")
                         }
-                    })
+                    }
+                    if (resumeAt > 0) channel!!.get(remotePath, output, monitor, ChannelSftp.RESUME, resumeAt)
+                    else channel!!.get(remotePath, output, monitor)
                 }
                 // JSch's get() stops SILENTLY (no exception) when the monitor returns false,
                 // so a "completed" call may actually be a cancelled/partial transfer.
@@ -234,19 +246,33 @@ class SftpClient(private val session: Session) {
             if (!localFile.exists()) {
                 return@withContext Result.failure(FileNotFoundException("Local file not found: $localPath"))
             }
-            uploadFile(localFile.inputStream(), remotePath, localFile.length(), progressCallback)
+            uploadFile(localFile.inputStream(), remotePath, localFile.length(), progressCallback = progressCallback)
         }
 
     /**
      * Uploads the given stream to a remote destination (the stream is always closed afterwards).
+     * With [resume], the file already at [remotePath] is treated as the start of this upload and only the
+     * rest is sent. Only use that for a file this same upload left behind.
      *
      * Progress callback receives (bytesSent, totalSize) as CUMULATIVE values.
      */
-    suspend fun uploadFile(inputStream: InputStream, remotePath: String, totalSize: Long, progressCallback: ((Long, Long) -> Unit)? = null): Result<Unit> =
+    suspend fun uploadFile(
+        inputStream: InputStream,
+        remotePath: String,
+        totalSize: Long,
+        resume: Boolean = false,
+        progressCallback: ((Long, Long) -> Unit)? = null
+    ): Result<Unit> =
         withContext(Dispatchers.IO) {
             transferCancelled = false
             try {
                 var bytesSent = 0L
+                if (resume) {
+                    // Continue after whatever the server already has: skip that much of the local file.
+                    val have = channel!!.stat(remotePath).size
+                    require(have in 0..totalSize) { "The remote file ($have bytes) is longer than the local file ($totalSize bytes)" }
+                    bytesSent = have
+                }
                 inputStream.use { input ->
                     channel!!.put(input, remotePath, object : SftpProgressMonitor {
                         override fun init(op: Int, src: String, dest: String, max: Long) {
@@ -262,7 +288,7 @@ class SftpClient(private val session: Session) {
                         override fun end() {
                             Log.d(TAG, "Upload completed")
                         }
-                    }, ChannelSftp.OVERWRITE)
+                    }, if (resume) ChannelSftp.RESUME else ChannelSftp.OVERWRITE)
                 }
                 // JSch's put() also stops SILENTLY when the monitor returns false.
                 if (transferCancelled) throw TransferCancelledException()
