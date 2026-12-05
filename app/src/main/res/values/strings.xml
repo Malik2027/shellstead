@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Shellstead</string>
+    <string name="app_description">Secure SSH terminal and SFTP for Android</string>
+
+    <!-- Connection strings -->
+    <string name="connections_title">Connections</string>
+    <string name="new_connection">New Connection</string>
+    <string name="edit_connection">Edit Connection</string>
+    <string name="delete_connection">Delete Connection</string>
+    <string name="connection_name">Connection Name</string>
+    <string name="hostname">Hostname / IP</string>
+    <string name="port">Port</string>
+    <string name="username">Username</string>
+    <string name="password">Password</string>
+    <string name="authentication">Authentication</string>
+    <string name="auth_password">Password</string>
+    <string name="auth_ssh_key">SSH Key</string>
+
+    <!-- Terminal strings -->
+    <string name="terminal_title">Terminal</string>
+    <string name="connecting">Connecting…</string>
+    <string name="connected">Connected</string>
+    <string name="disconnected">Disconnected</string>
+    <string name="reconnect">Reconnect</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="send">Send</string>
+
+    <!-- SFTP strings -->
+    <string name="sftp_title">SFTP Browser</string>
+    <string name="refresh">Refresh</string>
+    <string name="new_folder">New Folder</string>
+    <string name="create_directory">Create Directory</string>
+    <string name="directory_name">Directory name</string>
+    <string name="upload">Upload</string>
+    <string name="download">Download</string>
+    <string name="delete">Delete</string>
+    <string name="rename">Rename</string>
+
+    <!-- Settings strings -->
+    <string name="settings_title">Settings</string>
+    <string name="ssh_keys">SSH Keys</string>
+    <string name="manage_keys">Manage SSH Keys</string>
+    <string name="generate_key">Generate New SSH Key</string>
+    <string name="import_key">Import SSH Key</string>
+    <string name="key_name">Key name</string>
+    <string name="key_passphrase">Key Passphrase (optional)</string>
+    <string name="about">About</string>
+    <string name="version">Version 1.0.0</string>
+
+    <!-- Error strings -->
+    <string name="error_connection_failed">Connection failed</string>
+    <string name="error_connection_timeout">Connection timed out</string>
+    <string name="error_auth_failed">Authentication failed</string>
+    <string name="error_host_not_found">Host not found</string>
+    <string name="error_unknown">An unknown error occurred</string>
+
+    <!-- Validation -->
+    <string name="validation_name_required">Please enter a connection name.</string>
+    <string name="validation_host_required">Please enter a hostname or IP address.</string>
+    <string name="validation_port_invalid">Please enter a valid port (1-65535).</string>
+    <string name="validation_username_required">Please enter a username.</string>
+    <string name="validation_password_required">Please enter a password.</string>
+
+    <!-- General -->
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="confirm">Confirm</string>
+    <string name="retry">Retry</string>
+    <string name="ok">OK</string>
+    <string name="search">Search</string>
+    <string name="no_connections">No Connections Yet</string>
+    <string name="no_connections_desc">Add your first SSH server to get started</string>
+    <string name="add_connection">Add Connection</string>
+</resources>
