@@ -1,6 +1,7 @@
 package com.shellstead.ui.connections
 
 import androidx.compose.animation.*
+import com.shellstead.ui.common.centeredMaxWidth
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +24,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.shellstead.ssh.AgentForwardingRules
 import com.shellstead.data.AuthType
 import com.shellstead.ssh.ForwardRule
 import com.shellstead.ssh.ForwardRules
@@ -102,6 +104,7 @@ fun ConnectionEditScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .centeredMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -391,6 +394,29 @@ fun ConnectionEditScreen(
                             modifier = Modifier.size(18.dp)
                         )
                     }
+                )
+                if (editState.authType == AuthType.KEY) {
+                    FilterChip(
+                        selected = editState.useAgentForwarding,
+                        onClick = {
+                            viewModel.updateEditField(ConnectionEditField.AGENT_FORWARDING, !editState.useAgentForwarding)
+                        },
+                        label = { Text("Forward agent") },
+                        leadingIcon = {
+                            Icon(
+                                if (editState.useAgentForwarding) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
+                }
+            }
+            if (editState.authType == AuthType.KEY && editState.useAgentForwarding) {
+                Text(
+                    AgentForwardingRules.WARNING,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
                 )
             }
 

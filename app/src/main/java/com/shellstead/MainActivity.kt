@@ -21,6 +21,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.shellstead.security.AppLockPolicy
 import com.shellstead.security.SecurityPrefs
+import com.shellstead.ui.common.WindowLayout
 import com.shellstead.ui.lock.LockScreen
 import com.shellstead.ui.navigation.AppNavHost
 import com.shellstead.ui.navigation.Routes
@@ -100,32 +101,33 @@ fun ShellsteadMainScreen() {
         dest.route in listOf(Routes.CONNECTIONS, Routes.SETTINGS)
     } == true
 
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val useRail = WindowLayout.useNavigationRail(config.screenWidthDp, config.screenHeightDp)
+
+    val navigateTo: (BottomNavItem) -> Unit = { item ->
+        navController.navigate(item.route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+    val isSelected: (BottomNavItem) -> Boolean = { item ->
+        currentDestination?.hierarchy?.any { it.route == item.route } == true
+    }
+
     Scaffold(
         bottomBar = {
-            if (showBottomBar) {
+            if (showBottomBar && !useRail) {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surface,
                     tonalElevation = NavigationBarDefaults.Elevation
                 ) {
                     BottomNavItem.entries.forEach { item ->
                         NavigationBarItem(
-                            icon = {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = item.title
-                                )
-                            },
+                            icon = { Icon(imageVector = item.icon, contentDescription = item.title) },
                             label = { Text(item.title) },
-                            selected = currentDestination?.hierarchy?.any { it.route == item.route } == true,
-                            onClick = {
-                                navController.navigate(item.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            selected = isSelected(item),
+                            onClick = { navigateTo(item) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
                                 selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -137,8 +139,29 @@ fun ShellsteadMainScreen() {
             }
         }
     ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding)) {
-            AppNavHost(navController = navController)
+        Row(modifier = Modifier.padding(innerPadding)) {
+            if (showBottomBar && useRail) {
+                NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                    Spacer(Modifier.weight(1f))
+                    BottomNavItem.entries.forEach { item ->
+                        NavigationRailItem(
+                            icon = { Icon(imageVector = item.icon, contentDescription = item.title) },
+                            label = { Text(item.title) },
+                            selected = isSelected(item),
+                            onClick = { navigateTo(item) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                            )
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                AppNavHost(navController = navController)
+            }
         }
     }
 }

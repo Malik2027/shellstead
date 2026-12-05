@@ -147,6 +147,9 @@ class SshConnection(
             shell.setPtySize(terminalWidth, terminalHeight, 0, 0)
             shell.setEnv("TERM", "xterm-256color")
             shell.setEnv("LANG", "en_US.UTF-8")
+            shell.setAgentForwarding(
+                AgentForwardingRules.shouldForward(connection.useAgentForwarding, connection.authType, privateKeyPem != null)
+            )
 
             val inputStream = shell.inputStream
             val outputStream = shell.outputStream

@@ -1,6 +1,7 @@
 package com.shellstead.ui.connections
 
 import androidx.compose.animation.*
+import com.shellstead.ui.common.centeredMaxWidth
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -103,7 +104,8 @@ fun ConnectionListScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding),
+                    .padding(padding)
+                    .centeredMaxWidth(),
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,

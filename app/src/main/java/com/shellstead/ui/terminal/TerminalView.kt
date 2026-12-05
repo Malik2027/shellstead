@@ -3,6 +3,13 @@ package com.shellstead.ui.terminal
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.input.pointer.PointerEventPass
+import com.shellstead.terminal.DoubleTapDetector
+import com.shellstead.terminal.WordFinder
+import com.shellstead.terminal.WordSelection
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -98,7 +105,9 @@ fun TerminalOutput(
     matchRows: Set<Int> = emptySet(),
     currentMatchRow: Int? = null,
     scrollRequest: ScrollRequest? = null,
-    theme: TerminalTheme = TerminalThemes.DEFAULT
+    theme: TerminalTheme = TerminalThemes.DEFAULT,
+    selectedWord: WordSelection? = null,
+    onWordTap: (row: Int, col: Int) -> Unit = { _, _ -> }
 ) {
     val density = LocalDensity.current
     val fontSize = fontSizeSp.sp
@@ -132,19 +141,45 @@ fun TerminalOutput(
         color = Color(theme.foreground)
     )
 
+    // Width of one terminal column, measured from the real font so taps map to the right character.
+    val measurer = rememberTextMeasurer()
+    val charWidthPx = remember(fontSizeSp) {
+        measurer.measure(AnnotatedString("M".repeat(20)), textStyle).size.width / 20f
+    }
+    fun rowAtY(y: Float): Int {
+        val offset = (y + listState.firstVisibleItemScrollOffset) / rowHeightPx
+        return (listState.firstVisibleItemIndex + offset.toInt()).coerceIn(0, (screen.size - 1).coerceAtLeast(0))
+    }
+    fun colAtX(x: Float): Int = ((x + horizontalScrollState.value) / charWidthPx).toInt().coerceAtLeast(0)
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(backgroundColor)
+            .pointerInput(rowHeightPx, screen.size, charWidthPx) {
+                // Watches taps in the initial pass without consuming them, so the single-tap handler above
+                // keeps working. Only the second tap of a double tap is consumed.
+                val detector = DoubleTapDetector(maxDistancePx = 24.dp.toPx())
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val up = waitForUpOrCancellation(pass = PointerEventPass.Initial)
+                    if (up == null) { detector.reset(); return@awaitEachGesture }
+                    val moved = (up.position - down.position).getDistance()
+                    val held = up.uptimeMillis - down.uptimeMillis
+                    if (moved <= viewConfiguration.touchSlop && held < 400) {
+                        if (detector.onTap(up.uptimeMillis, up.position.x, up.position.y)) {
+                            up.consume()
+                            onWordTap(rowAtY(up.position.y), colAtX(up.position.x))
+                        }
+                    } else detector.reset()
+                }
+            }
             .pointerInput(Unit) {
                 detectTransformGestures { _, _, zoom, _ -> if (zoom != 1f) onZoom(zoom) }
             }
             .pointerInput(rowHeightPx, screen.size) {
                 var anchor = 0
-                fun rowAt(y: Float): Int {
-                    val offset = (y + listState.firstVisibleItemScrollOffset) / rowHeightPx
-                    return (listState.firstVisibleItemIndex + offset.toInt()).coerceIn(0, (screen.size - 1).coerceAtLeast(0))
-                }
+                fun rowAt(y: Float): Int = rowAtY(y)
                 detectDragGesturesAfterLongPress(
                     onDragStart = { offset ->
                         anchor = rowAt(offset.y)
@@ -169,7 +204,9 @@ fun TerminalOutput(
             items(count = screen.size, key = { it }) { rowIdx ->
                 val row = screen[rowIdx]
                 val cursorCol = if (showCursor && rowIdx == historySize + cursorY) cursorX else -1
-                val annotated = remember(row, cursorCol, theme) { buildRow(row, cursorCol, theme) }
+                // Only highlight while the row still holds the text that was selected (output may have moved on).
+                val highlight = selectedWord?.takeIf { it.row == rowIdx && WordFinder.textOf(row, it.columns) == it.text }?.columns
+                val annotated = remember(row, cursorCol, theme, highlight) { buildRow(row, cursorCol, theme, highlight) }
                 val tint = when {
                     selectedRows?.contains(rowIdx) == true -> SelectionTint.copy(alpha = 0.4f)
                     rowIdx == currentMatchRow -> MatchTint.copy(alpha = 0.55f)
@@ -189,7 +226,7 @@ fun TerminalOutput(
 }
 
 /** Styles one terminal row; [cursorCol] is the cursor column on this row, or -1 when the cursor is elsewhere. */
-private fun buildRow(row: List<TerminalCell>, cursorCol: Int, theme: TerminalTheme): androidx.compose.ui.text.AnnotatedString =
+private fun buildRow(row: List<TerminalCell>, cursorCol: Int, theme: TerminalTheme, highlight: IntRange? = null): androidx.compose.ui.text.AnnotatedString =
     buildAnnotatedString {
         val backgroundColor = Color(theme.background)
         var currentFg = Color(theme.foreground)
@@ -207,7 +244,12 @@ private fun buildRow(row: List<TerminalCell>, cursorCol: Int, theme: TerminalThe
 
             val isCursor = colIdx == cursorCol
             val effectiveFg = if (cell.reverse) (bg ?: backgroundColor) else fg
-            val effectiveBg = if (cell.reverse) currentFg else (bg ?: if (isCursor) Color(theme.cursor).copy(alpha = 0.35f) else Color.Transparent)
+            val picked = highlight != null && colIdx in highlight
+            val effectiveBg = when {
+                picked -> SelectionTint.copy(alpha = 0.55f)
+                cell.reverse -> currentFg
+                else -> bg ?: if (isCursor) Color(theme.cursor).copy(alpha = 0.35f) else Color.Transparent
+            }
 
             if (effectiveFg != currentFg || effectiveBg != currentBg ||
                 cell.bold != currentBold || cell.underline != currentUnderline

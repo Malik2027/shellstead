@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.shellstead.ui.common.WindowLayout
 import androidx.compose.ui.unit.sp
 import com.shellstead.terminal.TerminalInput
 
@@ -28,6 +29,8 @@ fun ExtraKeysRow(
     onPaste: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val rowPadding = WindowLayout.keyRowPaddingDp(config.screenWidthDp, config.screenHeightDp).dp
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
@@ -36,7 +39,7 @@ fun ExtraKeysRow(
         Row(
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = rowPadding),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -72,7 +75,7 @@ private fun KeyButton(
         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
         contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
         modifier = Modifier
-            .defaultMinSize(minWidth = 44.dp, minHeight = 40.dp)
+            .defaultMinSize(minWidth = 44.dp, minHeight = androidx.compose.ui.platform.LocalConfiguration.current.let { WindowLayout.keyHeightDp(it.screenWidthDp, it.screenHeightDp) }.dp)
             .semantics { contentDescription = description }
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {

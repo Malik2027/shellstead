@@ -524,7 +524,8 @@ private fun TextEditorDialog(
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
     ) {
         Surface(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            // Apps targeting Android 15+ draw edge to edge, so keep the editor clear of bars and the keyboard.
+            Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
                 TopAppBar(
                     title = { Text(session.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                     navigationIcon = { IconButton(onClick = requestClose) { Icon(Icons.Filled.Close, contentDescription = "Close") } },

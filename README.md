@@ -6,7 +6,7 @@ A secure SSH terminal and SFTP client for Android, built with Kotlin and Jetpack
 
 **Terminal**
 - Interactive terminal (xterm-256color) over SSH, with an extra-keys row (Esc, Tab, Ctrl, arrows, symbols)
-- Scrollback you can scroll through and search; copy and paste; pinch to zoom
+- Scrollback you can scroll through and search; copy and paste (long-press to select lines, double-tap to select a word); pinch to zoom
 - Six colour themes, including a high-contrast one
 - Snippets: saved commands with `{{variable}}` placeholders, inserted or run with one tap
 
@@ -16,6 +16,8 @@ A secure SSH terminal and SFTP client for Android, built with Kotlin and Jetpack
 - Jump hosts (one hop, like `ssh -J`) with separate credentials
 - Port forwarding: local (`-L`), remote (`-R`) and SOCKS5 (`-D`); local listeners are loopback-only
 - Groups and tags, with search across name, host, user, group and tags
+- Optional agent forwarding for key-based connections (off by default, with a warning)
+- Works in landscape and on tablets: side navigation rail and centred, width-limited forms
 
 **Files**
 - SFTP browser with cancellable transfers
@@ -45,9 +47,9 @@ Get the latest signed APK from the [Releases page](https://github.com/Malik2027/
 Requires Android 8.0 or newer. Ed25519 key generation needs Android 13 or newer.
 
 ## Requirements
-- JDK 17 (a full JDK, not just a JRE)
-- Android SDK with platform 34 and build-tools 34.0.0
-- Android 8.0 (API 26) or newer; Ed25519 key generation needs Android 13 (API 33) or newer
+- JDK 17 or newer (a full JDK, not just a JRE)
+- Android SDK with platform 36 and build-tools 36.0.0
+- Android 8.0 (API 26) or newer (built against Android 16, API 36); Ed25519 key generation needs Android 13 (API 33) or newer
 
 ## Build and test
 ```
@@ -60,6 +62,9 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 - Passwords are never stored; you are prompted per connection (and for the jump host, if you use one).
 - Host keys are stored in the local database after you approve their SHA-256 fingerprint.
 - Auto Backup is disabled so keys and the host list are not copied off the device. Use Settings \u2192 Backup to make an encrypted backup yourself; keep its passphrase safe, because it cannot be recovered.
+
+## Privacy
+Shellstead collects no data and has no analytics or accounts. See [PRIVACY.md](PRIVACY.md).
 
 ## Status
 Not yet audited by a third party. Not yet published to an app store.

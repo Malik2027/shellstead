@@ -1,6 +1,7 @@
 package com.shellstead.ui.settings
 
 import android.app.Activity
+import com.shellstead.ui.common.centeredMaxWidth
 import android.app.KeyguardManager
 import android.provider.OpenableColumns
 import android.view.WindowManager
@@ -65,7 +66,8 @@ fun SettingsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .centeredMaxWidth(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

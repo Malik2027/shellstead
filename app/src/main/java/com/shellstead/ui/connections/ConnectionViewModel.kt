@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.shellstead.data.*
 import com.shellstead.ShellsteadApp
+import com.shellstead.ssh.AgentForwardingRules
 import com.shellstead.ssh.ForwardRule
 import com.shellstead.ui.common.ConnectionGroups
 import com.shellstead.ssh.ForwardRules
@@ -173,6 +174,10 @@ class ConnectionViewModel(application: Application) : AndroidViewModel(applicati
 
         viewModelScope.launch {
             val existing = if (state.isEditing) connectionDao.getConnectionById(state.id) else null
+            AgentForwardingRules.problem(state.authType, state.useAgentForwarding)?.let {
+                _dialogState.value = ConnectionDialogState.ValidationError(it)
+                return@launch
+            }
             val jumpProblem = JumpHostRules.problem(
                 editingId = state.id,
                 isEditing = state.isEditing,

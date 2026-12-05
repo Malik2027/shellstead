@@ -63,6 +63,7 @@ fun TerminalScreen(
     val title by viewModel.title.collectAsState()
     val fontSizeSp by viewModel.fontSizeSp.collectAsState()
     var selection by remember { mutableStateOf<IntRange?>(null) }
+    var wordSelection by remember { mutableStateOf<com.shellstead.terminal.WordSelection?>(null) }
 
     val appContext = androidx.compose.ui.platform.LocalContext.current
     val theme = remember { TerminalPrefs.loadTheme(appContext) }
@@ -579,6 +580,7 @@ fun TerminalScreen(
                                 indication = null
                             ) {
                                 selection = null
+                                wordSelection = null
                                 runCatching { focusRequester.requestFocus() }
                             }
                     ) {
@@ -613,7 +615,18 @@ fun TerminalScreen(
                                         if (selection == null && it != null) {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         }
+                                        if (it != null) wordSelection = null
                                         selection = it
+                                    },
+                                    selectedWord = wordSelection,
+                                    onWordTap = { row, col ->
+                                        terminalOutput.getOrNull(row)
+                                            ?.let { com.shellstead.terminal.WordFinder.select(it, row, col) }
+                                            ?.let {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                selection = null
+                                                wordSelection = it
+                                            }
                                     },
                                     onZoom = { viewModel.zoom(it) }
                                 )
@@ -632,6 +645,34 @@ fun TerminalScreen(
                                         modifier = Modifier.align(Alignment.BottomCenter)
                                     )
                                     else -> Unit
+                                }
+
+                                wordSelection?.takeIf { selection == null }?.let { word ->
+                                    Surface(
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .padding(8.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        tonalElevation = 6.dp,
+                                        shadowElevation = 4.dp
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 16.dp, end = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "\u201c${word.text.take(24)}${if (word.text.length > 24) "\u2026" else ""}\u201d",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                maxLines = 1
+                                            )
+                                            TextButton(onClick = {
+                                                clipboard.setText(AnnotatedString(word.text))
+                                                wordSelection = null
+                                            }) { Text("Copy") }
+                                            TextButton(onClick = { wordSelection = null }) { Text("Cancel") }
+                                        }
+                                    }
                                 }
 
                                 selection?.let { rows ->
