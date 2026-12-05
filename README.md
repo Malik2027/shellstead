@@ -30,3 +30,7 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 
 ## Status
 Not yet audited by a third party. Not yet published to an app store.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
