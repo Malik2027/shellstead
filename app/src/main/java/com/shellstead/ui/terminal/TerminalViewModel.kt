@@ -50,6 +50,7 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
     private var connectionEntity: ConnectionEntity? = null
 
     private var password: String? = null
+    private var keyPassphrase: String? = null
     private var pendingHostKeyDecision: CompletableFuture<Boolean>? = null
 
     private val hostKeyVerifier = HostKeyVerifier(RoomKnownHostStore(db.knownHostDao())) { prompt ->
@@ -85,6 +86,10 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
         password = pw
     }
 
+    fun setKeyPassphrase(pw: String) {
+        keyPassphrase = pw
+    }
+
     /**
      * Returns to disconnected state when the user cancels the password prompt.
      */
@@ -116,20 +121,33 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
+            val keyEntity = if (connection.authType == AuthType.KEY) {
+                connection.keyId?.let { keyDao.getKeyById(it) } ?: run {
+                    _connectionState.value = TerminalConnectionState.Error(
+                        "The SSH key for this connection no longer exists. Edit the connection and select a key."
+                    )
+                    return@launch
+                }
+            } else null
+
+            if (keyEntity?.passphraseProtected == true && keyPassphrase.isNullOrEmpty()) {
+                _connectionState.value = TerminalConnectionState.NeedPassphrase
+                return@launch
+            }
+
             // Create and connect SSH
             val sessionManager = SshSessionManager.getInstance()
             try {
                 sshConnection = withContext(Dispatchers.IO) {
                     when (connection.authType) {
                         AuthType.KEY -> {
-                            val key = connection.keyId?.let { keyDao.getKeyById(it) }
-                                ?: throw IllegalStateException("The SSH key for this connection no longer exists. Edit the connection and select a key.")
+                            val key = keyEntity!!
                             val cipher = KeyVault.cipher
                             val pem = cipher.decrypt(key.encryptedPrivateKey)
                             if (!cipher.isEncrypted(key.encryptedPrivateKey)) {
                                 keyDao.update(key.copy(encryptedPrivateKey = cipher.encrypt(pem)))
                             }
-                            sessionManager.connectWithKey(connection, pem, hostKeyVerifier)
+                            sessionManager.connectWithKey(connection, pem, hostKeyVerifier, keyPassphrase)
                         }
                         AuthType.PASSWORD -> sessionManager.connectWithPassword(connection, password ?: "", hostKeyVerifier)
                         AuthType.AGENT -> throw IllegalStateException("Agent authentication is not supported")
@@ -155,6 +173,8 @@ class TerminalViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
                 }.onFailure { error ->
+                    // Forget a possibly wrong passphrase so Retry asks again.
+                    keyPassphrase = null
                     _connectionState.value = TerminalConnectionState.Error(error.message ?: "Connection failed")
                 }
             } catch (e: Exception) {
@@ -234,6 +254,7 @@ sealed class TerminalConnectionState {
     data object Connecting : TerminalConnectionState()
     data object Connected : TerminalConnectionState()
     data object NeedPassword : TerminalConnectionState()
+    data object NeedPassphrase : TerminalConnectionState()
     data class ConfirmHostKey(val prompt: HostKeyPrompt) : TerminalConnectionState()
     data class Error(val message: String) : TerminalConnectionState()
 }

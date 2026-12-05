@@ -146,7 +146,7 @@ fun TerminalScreen(
     // Ask for the password when the server needs one; open the keyboard once connected
     LaunchedEffect(connectionState) {
         when (connectionState) {
-            is TerminalConnectionState.NeedPassword -> showPasswordDialog = true
+            is TerminalConnectionState.NeedPassword, is TerminalConnectionState.NeedPassphrase -> showPasswordDialog = true
             is TerminalConnectionState.Connected -> runCatching { focusRequester.requestFocus() }
             else -> Unit
         }
@@ -186,11 +186,12 @@ fun TerminalScreen(
                 showPasswordDialog = false
                 viewModel.cancelPasswordPrompt()
             },
-            title = { Text("Password") },
+            title = { Text(if (connectionState is TerminalConnectionState.NeedPassphrase) "Key passphrase" else "Password") },
             text = {
                 Column {
                     Text(
-                        "Enter the password for this connection",
+                        if (connectionState is TerminalConnectionState.NeedPassphrase) "Enter the passphrase to unlock this connection's SSH key"
+                        else "Enter the password for this connection",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -218,7 +219,11 @@ fun TerminalScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showPasswordDialog = false
-                    viewModel.setPassword(passwordInput)
+                    if (connectionState is TerminalConnectionState.NeedPassphrase) {
+                        viewModel.setKeyPassphrase(passwordInput)
+                    } else {
+                        viewModel.setPassword(passwordInput)
+                    }
                     passwordInput = ""
                     viewModel.connect(connectionId)
                 }) { Text("Connect") }
@@ -242,6 +247,7 @@ fun TerminalScreen(
                                 is TerminalConnectionState.Connected -> "Connected"
                                 is TerminalConnectionState.Connecting -> "Connecting..."
                                 is TerminalConnectionState.NeedPassword -> "Password required"
+                                is TerminalConnectionState.NeedPassphrase -> "Key passphrase required"
                                 is TerminalConnectionState.ConfirmHostKey -> "Verify host key"
                                 is TerminalConnectionState.Error -> {
                                     (connectionState as TerminalConnectionState.Error).message
@@ -253,6 +259,7 @@ fun TerminalScreen(
                                 is TerminalConnectionState.Connected -> SuccessGreen
                                 is TerminalConnectionState.Connecting -> WarningOrange
                                 is TerminalConnectionState.NeedPassword -> WarningOrange
+                                is TerminalConnectionState.NeedPassphrase -> WarningOrange
                                 is TerminalConnectionState.ConfirmHostKey -> WarningOrange
                                 is TerminalConnectionState.Error -> ErrorRed
                                 is TerminalConnectionState.Disconnected -> OnDarkMuted
@@ -327,6 +334,9 @@ fun TerminalScreen(
                     }
                 }
                 is TerminalConnectionState.ConfirmHostKey -> {
+                    Box(modifier = Modifier.fillMaxSize())
+                }
+                is TerminalConnectionState.NeedPassphrase -> {
                     Box(modifier = Modifier.fillMaxSize())
                 }
                 is TerminalConnectionState.NeedPassword -> {

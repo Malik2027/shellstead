@@ -9,6 +9,7 @@ import com.shellstead.data.AppDatabase
 import com.shellstead.data.KeyEntity
 import com.shellstead.data.KeyType
 import com.shellstead.ssh.SshKeyGenerator
+import com.shellstead.ssh.SshKeyImporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -61,6 +62,33 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 Log.e(TAG, "Key generation failed", e)
                 _operationResult.value = "Key generation failed: ${e.message}"
             }
+        }
+    }
+
+    /** Imports a private key file's text. [onDone] gets null on success or a user-readable error. */
+    fun importKey(name: String, text: String, passphrase: String?, onDone: (String?) -> Unit) {
+        viewModelScope.launch {
+            val error = withContext(Dispatchers.IO) {
+                val imported = SshKeyImporter.import(text, passphrase, comment = "shellstead-import")
+                    .getOrElse { return@withContext it.message ?: "Could not import this key." }
+                if (keyDao.getAllKeys().first().any { it.fingerprint == imported.fingerprint }) {
+                    return@withContext "This key is already imported."
+                }
+                keyDao.insert(
+                    KeyEntity(
+                        name = name.trim().ifEmpty { "Imported key" },
+                        keyType = imported.keyType,
+                        encryptedPrivateKey = KeyVault.cipher.encrypt(imported.privateKeyPem),
+                        publicKey = imported.publicKeyLine,
+                        comment = "shellstead-import",
+                        fingerprint = imported.fingerprint,
+                        passphraseProtected = imported.passphraseProtected
+                    )
+                )
+                null
+            }
+            if (error == null) _operationResult.value = "Key imported: ${name.trim().ifEmpty { "Imported key" }}"
+            onDone(error)
         }
     }
 

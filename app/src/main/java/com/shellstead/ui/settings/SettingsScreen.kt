@@ -1,5 +1,8 @@
 package com.shellstead.ui.settings
 
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,6 +18,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.shellstead.ssh.SshKeyImporter
 import androidx.compose.ui.unit.dp
 import com.shellstead.CrashLogger
 import com.shellstead.data.KeyEntity
@@ -27,8 +32,18 @@ fun SettingsScreen(
     settingsViewModel: SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
 ) {
     val keys by settingsViewModel.keys.collectAsState()
+    val operationResult by settingsViewModel.operationResult.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(operationResult) {
+        operationResult?.let {
+            snackbarHostState.showSnackbar(it)
+            settingsViewModel.clearOperationResult()
+        }
+    }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("Settings") },
@@ -202,14 +217,111 @@ fun SettingsScreen(
 
             // Import key
             item {
+                val context = LocalContext.current
+                var pickedText by remember { mutableStateOf<String?>(null) }
+                var keyName by remember { mutableStateOf("") }
+                var needsPassphrase by remember { mutableStateOf(false) }
+                var passphrase by remember { mutableStateOf("") }
+                var importError by remember { mutableStateOf<String?>(null) }
+                var importing by remember { mutableStateOf(false) }
+
+                fun reset() {
+                    pickedText = null
+                    keyName = ""
+                    passphrase = ""
+                    needsPassphrase = false
+                    importError = null
+                    importing = false
+                }
+
+                val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri == null) return@rememberLauncherForActivityResult
+                    val resolver = context.contentResolver
+                    val text = runCatching {
+                        resolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                            val buffer = CharArray(SshKeyImporter.MAX_CHARS + 1)
+                            val read = reader.read(buffer)
+                            String(buffer, 0, maxOf(read, 0))
+                        }
+                    }.getOrNull()
+                    val displayName = runCatching {
+                        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) c.getString(0) else null
+                        }
+                    }.getOrNull()
+
+                    reset()
+                    keyName = displayName?.substringBeforeLast('.') ?: ""
+                    if (text == null) {
+                        importError = "Could not read that file."
+                        pickedText = ""
+                    } else {
+                        pickedText = text
+                        SshKeyImporter.requiresPassphrase(text)
+                            .onSuccess { needsPassphrase = it }
+                            .onFailure { importError = it.message }
+                    }
+                }
+
                 OutlinedButton(
-                    onClick = { /* Would open file picker */ },
+                    onClick = { picker.launch(arrayOf("*/*")) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Filled.FileUpload, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Import SSH Key")
+                }
+
+                pickedText?.let { text ->
+                    val canImport = importError == null || needsPassphrase
+                    AlertDialog(
+                        onDismissRequest = { reset() },
+                        title = { Text("Import SSH Key") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                OutlinedTextField(
+                                    value = keyName,
+                                    onValueChange = { keyName = it },
+                                    label = { Text("Key name") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (needsPassphrase) {
+                                    OutlinedTextField(
+                                        value = passphrase,
+                                        onValueChange = { passphrase = it; importError = null },
+                                        label = { Text("Key passphrase") },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        "The key stays passphrase-protected. You will be asked for the passphrase when you connect.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = OnDarkMuted
+                                    )
+                                }
+                                importError?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = ErrorRed)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = canImport && !importing && text.isNotEmpty(),
+                                onClick = {
+                                    importing = true
+                                    importError = null
+                                    settingsViewModel.importKey(keyName, text, passphrase.ifEmpty { null }) { error ->
+                                        importing = false
+                                        if (error == null) reset() else importError = error
+                                    }
+                                }
+                            ) { Text("Import") }
+                        },
+                        dismissButton = { TextButton(onClick = { reset() }) { Text("Cancel") } }
+                    )
                 }
             }
 

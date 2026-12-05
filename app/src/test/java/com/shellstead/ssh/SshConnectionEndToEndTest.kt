@@ -279,6 +279,29 @@ class SshConnectionEndToEndTest {
     }
 
     @Test
+    fun keyAuth_withImportedPassphraseProtectedKey_connectsOnlyWithCorrectPassphrase() = runBlocking<Unit> {
+        val kp = com.jcraft.jsch.KeyPair.genKeyPair(com.jcraft.jsch.JSch(), com.jcraft.jsch.KeyPair.RSA, 2048)
+        val pem = java.io.ByteArrayOutputStream().also { kp.writePrivateKey(it, "s3cret".toByteArray()) }.toString("UTF-8")
+        val publicLine = java.io.ByteArrayOutputStream().also { kp.writePublicKey(it, "t") }.toString("UTF-8").trim()
+        val imported = SshKeyImporter.import(pem, "s3cret").getOrThrow()
+        assertTrue(imported.passphraseProtected)
+        val sshd = startServer(authorizedPublicKeyLine = publicLine)
+
+        fun conn(passphrase: String?) = SshConnection(
+            entity(sshd.port, AuthType.KEY),
+            HostKeyVerifier(InMemoryKnownHostStore(), Prompts(true).handler()),
+            privateKeyPem = imported.privateKeyPem,
+            keyPassphrase = passphrase
+        )
+
+        assertTrue(conn(null).connect(scope).isFailure, "protected key without passphrase must fail")
+        assertTrue(conn("wrong").connect(scope).isFailure, "wrong passphrase must fail")
+        val ok = conn("s3cret")
+        assertTrue(ok.connect(scope).isSuccess)
+        ok.disconnect()
+    }
+
+    @Test
     fun keyAuth_withUnauthorizedKey_fails() = runBlocking<Unit> {
         val authorized = SshKeyGenerator.generate(KeyType.ED25519)
         val other = SshKeyGenerator.generate(KeyType.ED25519)
