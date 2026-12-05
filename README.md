@@ -36,11 +36,11 @@ A secure SSH terminal and SFTP client for Android, built with Kotlin and Jetpack
 ## Download
 
 Get the latest signed APK from the [Releases page](https://github.com/Malik2027/shellstead/releases/latest), or directly:
-[Shellstead-1.0.0.apk](https://github.com/Malik2027/shellstead/releases/download/v1.0.0/Shellstead-1.0.0.apk).
+[Shellstead-1.2.0.apk](https://github.com/Malik2027/shellstead/releases/download/v1.2.0/Shellstead-1.2.0.apk).
 
 1. Download the APK on your phone.
 2. Open it and allow installs from unknown sources when Android asks.
-3. Verify the download (optional): `sha256sum Shellstead-1.0.0.apk` should match the checksum in the release notes.
+3. Verify the download (optional): `sha256sum Shellstead-1.2.0.apk` should match the checksum in the release notes.
 
 Requires Android 8.0 or newer. Ed25519 key generation needs Android 13 or newer.
 
